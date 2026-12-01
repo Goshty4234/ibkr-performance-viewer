@@ -59,6 +59,32 @@ export function referenceBook(
   return { date, held };
 }
 
+/**
+ * Shares held on the reference date, scaled to the user's portfolio. The backtest holds `shares` after each
+ * rebalance; a portfolio that copies it with `scale` times the money (my value / the backtest's value) holds
+ * `scale` times those shares. The snapshot used is the last one on or before the reference session.
+ */
+export function heldSharesAt(
+  holdings: { dates: string[]; tickers: string[]; shares: (number | null)[][] } | null | undefined,
+  session: string | null,
+  scale: number,
+): Map<string, number> | null {
+  if (!holdings?.dates.length || !session || !(scale > 0) || !Number.isFinite(scale)) return null;
+  let at = -1;
+  for (let i = 0; i < holdings.dates.length; i++) {
+    if (holdings.dates[i] <= session) at = i;
+    else break;
+  }
+  if (at < 0) return null;
+  const row = holdings.shares[at] ?? [];
+  const out = new Map<string, number>();
+  holdings.tickers.forEach((t, j) => {
+    const v = row[j];
+    if (t && t !== 'CASH' && typeof v === 'number' && Number.isFinite(v) && v > 0) out.set(t, v * scale);
+  });
+  return out;
+}
+
 /** Names held on the reference date that are absent from today's target. */
 export function exitsFromBook(held: ReadonlyMap<string, number>, current: ReadonlySet<string>): ExitedHolding[] {
   const out: ExitedHolding[] = [];

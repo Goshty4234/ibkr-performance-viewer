@@ -50,7 +50,7 @@ export function Pie({
 }
 
 type AllocRow = AllocationTable['rows'][number];
-type ViewRow = AllocRow & { exit?: boolean; prevPct?: number; name?: string; kind?: 'new' | 'kept' | 'exit' };
+type ViewRow = AllocRow & { exit?: boolean; prevPct?: number; name?: string; kind?: 'new' | 'kept' | 'exit'; delta?: number | null };
 const NO_ROWS: ViewRow[] = [];
 const ALLOC_SORT: Record<string, (r: ViewRow) => SortValue> = {
   ticker: (r) => r.ticker,
@@ -60,7 +60,22 @@ const ALLOC_SORT: Record<string, (r: ViewRow) => SortValue> = {
   shares: (r) => (r.ticker === 'CASH' || r.exit ? null : r.shares),
   value: (r) => (r.exit ? null : r.value),
   pct: (r) => r.pct,
+  delta: (r) => r.delta ?? null,
 };
+
+/** Under half a tenth of a share: nothing to do (the table shows shares to the tenth). */
+const SAME_SHARES = 0.05;
+
+function ActionCell({ delta }: { delta: number | null | undefined }) {
+  if (delta === null || delta === undefined) return <td className={styles.num} />;
+  if (Math.abs(delta) < SAME_SHARES) return <td className={`${styles.num} ${styles.muted}`}>Garder</td>;
+  const buy = delta > 0;
+  return (
+    <td className={`${styles.num} ${buy ? styles.tagNew : styles.tagExit}`}>
+      {buy ? 'Acheter' : 'Vendre'} {buy ? '+' : '−'}{Math.abs(delta).toFixed(1)}
+    </td>
+  );
+}
 
 const EXITS_KEY = 'alloc-show-exits';
 
@@ -155,6 +170,7 @@ export function AllocTable({
   exitsPending,
   rebalance,
   held,
+  heldShares,
   book,
   showExits: showExitsProp,
   onShowExits,
@@ -168,6 +184,8 @@ export function AllocTable({
   rebalance?: boolean;
   /** Tickers held on the reference date. Null while that book is still loading. */
   held?: ReadonlySet<string> | null;
+  /** My shares on the reference date (ticker → shares). Present = an Action column says buy, sell or keep. */
+  heldShares?: ReadonlyMap<string, number> | null;
   book?: BookDateControl;
   showExits?: boolean;
   onShowExits?: (v: boolean) => void;
@@ -178,11 +196,13 @@ export function AllocTable({
   const [fullscreen, setFullscreen] = useState(false);
   const showNames = names !== undefined;
   const known = held ?? null;
+  const mine = rebalance ? (heldShares ?? null) : null;
   const rows = useMemo(() => {
     const live: ViewRow[] = (table?.rows ?? []).map((r) => ({
       ...r,
       name: names?.[r.ticker],
       kind: rowKind(r.ticker, false, known),
+      delta: mine && r.ticker !== 'CASH' ? r.shares - (mine.get(r.ticker) ?? 0) : null,
     }));
     if (!rebalance || !showExits) return live;
     const gone: ViewRow[] = (exits ?? []).map((e) => ({
@@ -196,9 +216,10 @@ export function AllocTable({
       prevPct: e.prevPct,
       name: names?.[e.ticker],
       kind: 'exit' as const,
+      delta: mine ? -(mine.get(e.ticker) ?? 0) : null,
     }));
     return [...live, ...gone];
-  }, [table, names, exits, rebalance, showExits, known]);
+  }, [table, names, exits, rebalance, showExits, known, mine]);
   const { sorted, sort, toggle } = useTableSort(rows.length ? rows : NO_ROWS, ALLOC_SORT);
 
   useEffect(() => {
@@ -255,6 +276,11 @@ export function AllocTable({
               <SortableTh k="shares" {...th}>Actions</SortableTh>
               <SortableTh k="value" {...th}>Valeur</SortableTh>
               <SortableTh k="pct" {...th}>% du portefeuille</SortableTh>
+              {mine && (
+                <SortableTh k="delta" {...th} title="Actions à acheter ou vendre pour passer de ce que tu détenais à la date de référence à la cible d’aujourd’hui (ta valeur de portefeuille appliquée à la composition du backtest à cette date).">
+                  Action
+                </SortableTh>
+              )}
             </tr>
           </thead>
           <tbody>
@@ -276,6 +302,7 @@ export function AllocTable({
                 <td className={styles.num}>{r.ticker === 'CASH' || r.exit ? '' : r.shares.toFixed(1)}</td>
                 <td className={styles.num}>{r.exit ? '—' : money(r.value)}</td>
                 <td className={styles.num}>{pct(r.pct)}</td>
+                {mine && <ActionCell delta={r.delta} />}
               </tr>
             ))}
             <tr className={styles.totalRow}>
@@ -286,6 +313,7 @@ export function AllocTable({
               <td />
               <td className={styles.num}>{money(table.total.value)}</td>
               <td className={styles.num}>{pct(table.total.pct)}</td>
+              {mine && <td />}
             </tr>
           </tbody>
         </table>

@@ -1,7 +1,7 @@
 'use client';
 
 import { type ReactNode, useEffect, useMemo, useRef, useState } from 'react';
-import { exitsFromBook, referenceBook } from '@/lib/backtest/allocation-exits';
+import { exitsFromBook, heldSharesAt, referenceBook } from '@/lib/backtest/allocation-exits';
 import { supplementReturns } from '@/lib/backtest/returns-rows';
 import { allocationWindow } from '@/lib/backtest/allocation-window';
 import { isGuest } from '@/lib/guest';
@@ -619,6 +619,12 @@ export default function AllocationsView() {
     [detail?.allocations, refDate, programmed],
   );
   const held = useMemo(() => (detail?.allocations ? new Set(book.held.keys()) : null), [detail?.allocations, book]);
+  // Mine on the reference date = the backtest's shares then, scaled by (my value / the backtest's value today).
+  const heldShares = useMemo(() => {
+    const bt = p?.today?.portfolio_value ?? null;
+    const scale = myValue && bt ? myValue / bt : bt ? 1 : 0;
+    return heldSharesAt(detail?.holdings, book.date, scale);
+  }, [detail?.holdings, book.date, myValue, p?.today?.portfolio_value]);
   const exits = useMemo(() => {
     const current = new Set((table?.rows ?? []).filter((r) => r.ticker !== 'CASH').map((r) => r.ticker));
     return exitsFromBook(book.held, current);
@@ -857,6 +863,7 @@ export default function AllocationsView() {
               exits={exits}
               exitsPending={!detail?.allocations}
               held={held}
+              heldShares={heldShares}
               book={bookControl}
               showExits={showExits}
               onShowExits={toggleExits}
