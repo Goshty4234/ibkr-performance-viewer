@@ -81,6 +81,45 @@ export function nextRebalance(frequency: string, lastRebalance: string | null, n
   return { date: next, at: when, msUntil: when.getTime() - now.getTime() };
 }
 
+/**
+ * The rebalance before `last` (YYYY-MM-DD): one period back. A monthly portfolio last rebalanced on Dec 1 was
+ * rebalanced on Nov 1 before; that is the book still held until today's target is traded.
+ */
+export function previousRebalance(frequency: string, last: string | null): string | null {
+  if (!last || frequency === 'none') return null;
+  const d = parseLocal(last);
+  const [y, m, day] = ymd(d);
+  let prev: Date;
+  switch (frequency) {
+    case 'market_day':
+    case 'calendar_day':
+      prev = addDays(d, -1);
+      break;
+    case 'week':
+      prev = addDays(d, -7);
+      break;
+    case '2weeks':
+      prev = addDays(d, -14);
+      break;
+    case 'month':
+      prev = makeDate(y, m - 1, day);
+      break;
+    case '3months':
+      prev = makeDate(y, m - 3, day);
+      break;
+    case '6months':
+      prev = makeDate(y, m - 6, day);
+      break;
+    case 'year':
+      prev = makeDate(y - 1, m, day);
+      break;
+    default:
+      return null;
+  }
+  const [py, pm, pd] = ymd(prev);
+  return `${py}-${String(pm + 1).padStart(2, '0')}-${String(pd).padStart(2, '0')}`;
+}
+
 const PROGRESS_FREQUENCIES = new Set(['week', '2weeks', 'month', '3months', '6months', 'year']);
 
 /** Share of the period between the last rebalance (midnight) and the next one already elapsed, 0–1. */

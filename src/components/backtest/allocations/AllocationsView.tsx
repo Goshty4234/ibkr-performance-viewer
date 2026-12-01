@@ -1,7 +1,7 @@
 'use client';
 
 import { type ReactNode, useEffect, useMemo, useRef, useState } from 'react';
-import { exitsFromBook, heldSharesAt, referenceBook } from '@/lib/backtest/allocation-exits';
+import { bookTable, exitsFromBook, heldSharesAt, referenceBook } from '@/lib/backtest/allocation-exits';
 import { supplementReturns } from '@/lib/backtest/returns-rows';
 import { allocationWindow } from '@/lib/backtest/allocation-window';
 import { isGuest } from '@/lib/guest';
@@ -9,7 +9,7 @@ import { aiContext, downloadJson, useAllocationAnalysis } from '@/lib/backtest/a
 import { latestRun, loadLatestOnce, loadRun } from '@/lib/backtest/history';
 import { okSummaries } from '@/lib/backtest/result-data';
 import { isActive, useBacktestStore } from '@/lib/backtest/store';
-import { FREQUENCY_LABELS, nextRebalance, rebalanceProgress } from '@/lib/backtest/timer';
+import { FREQUENCY_LABELS, nextRebalance, previousRebalance, rebalanceProgress } from '@/lib/backtest/timer';
 import { usePortfolioDetail } from '@/lib/backtest/use-detail';
 import { SERIES_PALETTE } from '@/lib/chart-series';
 import { useEngineStore } from '@/lib/engine/store';
@@ -599,7 +599,9 @@ export default function AllocationsView() {
   const [soldNames, setSoldNames] = useState<Record<string, string>>({});
   const askedNames = useRef(new Set<string>());
   const names = useMemo(() => ({ ...soldNames, ...companyNames }), [soldNames, companyNames]);
-  const programmed = p?.timer?.last_rebalance || p?.last_rebalance_date || '';
+  const lastRebalance = p?.timer?.last_rebalance || p?.last_rebalance_date || '';
+  // What I hold until today's target is traded is the book of the rebalance BEFORE the last one (Nov 1 when the last is Dec 1).
+  const programmed = previousRebalance(p?.timer?.frequency ?? '', lastRebalance) || lastRebalance;
   const [refDate, setRefDate] = useState('');
   const [returnsOpen, setReturnsOpen] = useState(false);
   const [showExits, setShowExits] = useState(true);
@@ -619,6 +621,18 @@ export default function AllocationsView() {
     [detail?.allocations, refDate, programmed],
   );
   const held = useMemo(() => (detail?.allocations ? new Set(book.held.keys()) : null), [detail?.allocations, book]);
+  const bookScale = (() => {
+    const bt = p?.today?.portfolio_value ?? null;
+    return myValue && bt ? myValue / bt : bt ? 1 : 0;
+  })();
+  const refTable = useMemo(
+    () => bookTable(detail?.holdings, book.date, bookScale, book.held),
+    [detail?.holdings, book, bookScale],
+  );
+  const refPie = useMemo<PieSlices>(
+    () => (refTable ? refTable.rows.filter((r) => r.alloc_pct > 0).map((r): [string, number] => [r.ticker, r.alloc_pct]).sort((a, b) => b[1] - a[1]) : []),
+    [refTable],
+  );
   // Mine on the reference date = the backtest's shares then, scaled by (my value / the backtest's value today).
   const heldShares = useMemo(() => {
     const bt = p?.today?.portfolio_value ?? null;
@@ -703,6 +717,11 @@ export default function AllocationsView() {
     ? today.pie
     : Object.entries(p.today_weights ?? {}).filter(([, v]) => v > 0).sort((a, b) => b[1] - a[1]).map(([k, v]) => [k, v * 100]);
   const positions = pie.filter(([t]) => t !== 'CASH').length;
+  // One color per ticker for both pies, so a name looks the same today and at the last rebalance.
+  const pieColors = new Map<string, string>();
+  for (const [t] of [...pie, ...refPie]) {
+    if (t !== 'CASH' && !pieColors.has(t)) pieColors.set(t, SERIES_PALETTE[pieColors.size % SERIES_PALETTE.length]);
+  }
   const w = report?.weighted ?? {};
   const updated = analysis ? new Date(analysis.created_at) : null;
   const allocDates = detail?.allocations?.dates ?? [];
@@ -855,7 +874,7 @@ export default function AllocationsView() {
         )}
         <ValueControl value={myValue} backtestValue={today?.portfolio_value ?? null} onChange={setMyValue} />
         <div className={styles.todayGrid}>
-          <div className={styles.pieBox}><Pie slices={pie} height={320} /></div>
+          <div className={styles.pieBox}><Pie slices={pie} height={320} colors={pieColors} /></div>
           <div>
             <AllocTable
               table={table}
@@ -871,6 +890,16 @@ export default function AllocationsView() {
             />
           </div>
         </div>
+        {refTable && refTable.rows.length > 0 && (
+          <details className={styles.refBook}>
+            <summary>Mon dernier rebalancement · composition au {book.date}</summary>
+            <p className={styles.refBookNote}>Ce que tu détiens depuis ce rebalancement, avec ta valeur de portefeuille appliquée à la composition du backtest à cette date : c’est la base de « Nouveau / Conservé / À vendre » et de la colonne Action au-dessus.</p>
+            <div className={styles.todayGrid}>
+              <div className={styles.pieBox}><Pie slices={refPie} height={320} colors={pieColors} /></div>
+              <div><AllocTable table={refTable} names={names} /></div>
+            </div>
+          </details>
+        )}
       </Section>
 
       <ReturnsSection

@@ -411,3 +411,7 @@
   .heroActions, .sectionNav, .method, .fxBox, .valueHint { display: none !important; }
   .section, .kpi, .riskCard, .breakdown { break-inside: avoid; }
 }
+
+.refBook { margin-top: 1.1rem; border-top: 1px solid var(--border, rgba(255,255,255,0.08)); padding-top: 0.8rem; }
+.refBook > summary { cursor: pointer; font-weight: 600; padding: 0.2rem 0; }
+.refBookNote { margin: 0.5rem 0 0.9rem; font-size: 0.82rem; opacity: 0.75; max-width: 70ch; }

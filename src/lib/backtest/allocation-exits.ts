@@ -1,5 +1,7 @@
 /** Book held on a chosen date, compared with today's target. */
 
+import type { AllocationTable } from '@/lib/engine/types';
+
 /** Ignore leftovers below 0.1 % of the book. */
 const HELD_PCT = 0.1;
 
@@ -83,6 +85,38 @@ export function heldSharesAt(
     if (t && t !== 'CASH' && typeof v === 'number' && Number.isFinite(v) && v > 0) out.set(t, v * scale);
   });
   return out;
+}
+
+/**
+ * The book held on the reference date, laid out like today's target table (same columns), for the user's money.
+ * Weights come from the backtest's allocation that session; shares and values from its holdings snapshot, scaled.
+ */
+export function bookTable(
+  holdings: { dates: string[]; tickers: string[]; shares: (number | null)[][]; values: (number | null)[][] } | null | undefined,
+  session: string | null,
+  scale: number,
+  weights: ReadonlyMap<string, number>,
+): AllocationTable | null {
+  if (!holdings?.dates.length || !session || !(scale > 0) || !Number.isFinite(scale)) return null;
+  let at = -1;
+  for (let i = 0; i < holdings.dates.length; i++) {
+    if (holdings.dates[i] <= session) at = i;
+    else break;
+  }
+  if (at < 0) return null;
+  const shares = holdings.shares[at] ?? [];
+  const values = holdings.values[at] ?? [];
+  const rows: AllocationTable['rows'] = [];
+  holdings.tickers.forEach((t, j) => {
+    const n = shares[j];
+    const v = values[j];
+    if (!t || t === 'CASH' || typeof n !== 'number' || !(n > 0) || typeof v !== 'number' || !Number.isFinite(v)) return;
+    rows.push({ ticker: t, alloc_pct: weights.get(t) ?? 0, price: v / n, shares: n * scale, value: v * scale, pct: 0 });
+  });
+  const total = rows.reduce((s, r) => s + r.value, 0);
+  for (const r of rows) r.pct = total > 0 ? (r.value / total) * 100 : 0;
+  rows.sort((a, b) => b.value - a.value);
+  return { rows, total: { alloc_pct: rows.reduce((s, r) => s + r.alloc_pct, 0), value: total, pct: total > 0 ? 100 : 0 }, cash_shown: false };
 }
 
 /** Names held on the reference date that are absent from today's target. */
