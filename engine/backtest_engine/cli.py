@@ -76,7 +76,29 @@ def _cmd_run(args: argparse.Namespace) -> int:
 def _cmd_serve(args: argparse.Namespace) -> int:
     import uvicorn
 
-    uvicorn.run("server.app:app", host=args.host, port=args.port, workers=1, log_level="info")
+    from .ports import DEFAULT_PORT, pick_listen
+
+    requested = None if args.port == 0 else args.port
+    try:
+        port, sock, running = pick_listen(args.host, requested)
+    except OSError as exc:
+        print(f"Impossible de demarrer le moteur : {exc}", file=sys.stderr)
+        return 1
+    if running:
+        print(f"Un moteur tourne deja sur http://{args.host}:{port}")
+        return 0
+    if port != DEFAULT_PORT and requested is None:
+        print(f"Port {DEFAULT_PORT} pris : ecoute sur http://{args.host}:{port}")
+    server = uvicorn.Server(
+        uvicorn.Config("server.app:app", host=args.host, port=port, workers=1, log_level="info")
+    )
+    try:
+        server.run(sockets=[sock])
+    finally:
+        try:
+            sock.close()
+        except OSError:
+            pass
     return 0
 
 
@@ -93,7 +115,12 @@ def main(argv: list[str] | None = None) -> int:
 
     serve_p = sub.add_parser("serve", help="start the HTTP engine")
     serve_p.add_argument("--host", default="127.0.0.1")
-    serve_p.add_argument("--port", type=int, default=8765)
+    serve_p.add_argument(
+        "--port",
+        type=int,
+        default=0,
+        help="fixed port (0 = first free in 8765-8785)",
+    )
     serve_p.set_defaults(fn=_cmd_serve)
 
     ver_p = sub.add_parser("version")

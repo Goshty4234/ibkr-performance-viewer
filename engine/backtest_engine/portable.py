@@ -9,18 +9,16 @@ delete the package folder and nothing is left on the PC but one registry key (th
 from __future__ import annotations
 
 import argparse
-import json
 import os
 import shutil
-import socket
 import sys
 import threading
 import time
-import urllib.request
 import webbrowser
 from pathlib import Path
 
 from . import ENGINE_ROOT, updater
+from .ports import DEFAULT_PORT, health as _health, pick_listen
 
 STATIC = ("Complete_Tickers", "TOP_20_SP500_COMPLETE_TEMPLATE.csv")
 # The site's « Lancer le moteur » button opens this link; Windows hands it to the package launcher.
@@ -108,46 +106,6 @@ def _sync_static(home: Path) -> None:
             shutil.copy2(src, home / name)
 
 
-def _health(port: int, timeout: float = 1.0) -> dict | None:
-    try:
-        with urllib.request.urlopen(f"http://127.0.0.1:{port}/health", timeout=timeout) as r:
-            body = json.loads(r.read().decode("utf-8"))
-        return body if body.get("engine") == "momentum-backtest" else None
-    except Exception:  # noqa: BLE001
-        return None
-
-
-# The engine does not insist on one port: other programs may hold 8765, so it takes the first free one after it.
-DEFAULT_PORT = 8765
-PORT_SPAN = 21  # 8765 .. 8785, the same range the site scans
-
-
-def _port_free(port: int) -> bool:
-    with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as s:
-        try:
-            s.bind(("127.0.0.1", port))
-        except OSError:
-            return False
-    return True
-
-
-def _pick_port(requested: int | None) -> tuple[int, bool]:
-    """(port to serve on, whether an engine of ours already answers there).
-
-    An explicit --port is kept as is. Otherwise: an engine of ours already running in the range wins, else the first
-    port that is not used by anything (another project, a leftover process...)."""
-    if requested is not None:
-        return requested, _health(requested) is not None
-    ports = range(DEFAULT_PORT, DEFAULT_PORT + PORT_SPAN)
-    for p in ports:
-        if _health(p):
-            return p, True
-    for p in ports:
-        if _port_free(p):
-            return p, False
-    return DEFAULT_PORT, False  # nothing free: uvicorn reports the usual error
-
-
 def _when_ready(port: int, site: str | None, restarted: bool) -> None:
     for _ in range(600):
         if _health(port):
@@ -179,7 +137,11 @@ def main(argv: list[str] | None = None) -> int:
 
     version = updater.build_info().get("version", "dev")
     print(f"  Momentum Backtester - moteur {version}\n  Donnees : {home}", flush=True)
-    port, running = _pick_port(args.port)
+    try:
+        port, sock, running = pick_listen("127.0.0.1", args.port)
+    except OSError as exc:
+        print(f"\n  Impossible de demarrer le moteur : {exc}\n", flush=True)
+        return 1
     args.port = port
     if running:
         print(f"  Un moteur tourne deja sur le port {args.port}.")
@@ -191,11 +153,15 @@ def main(argv: list[str] | None = None) -> int:
                 webbrowser.open(f"{origins[0]}/?engine=local")
         return 0
     if updater.startup(lambda line: print(line, flush=True)):
+        sock.close()
         return _restart()
 
     if args.port != DEFAULT_PORT:
-        print(f"  Le port {DEFAULT_PORT} est utilise par un autre programme : le moteur prend le port {args.port} "
-              "(le site le trouve tout seul).", flush=True)
+        print(
+            f"  Le port {DEFAULT_PORT} est pris (autre programme / WSL) : le moteur ecoute sur {args.port} "
+            "(le site le trouve tout seul dans 8765-8785).",
+            flush=True,
+        )
     register_launch_link()
     _sync_static(home)
     from server.settings import site_origins
@@ -211,10 +177,18 @@ def main(argv: list[str] | None = None) -> int:
         threading.Thread(target=updater.periodic, daemon=True, name="engine-update-timer").start()
     import uvicorn
 
-    server = uvicorn.Server(uvicorn.Config("server.app:app", host="127.0.0.1", port=args.port, workers=1,
-                                           log_level="warning"))
+    # sock is already bound exclusively — uvicorn must not try to bind 8765 again.
+    server = uvicorn.Server(
+        uvicorn.Config("server.app:app", host="127.0.0.1", port=args.port, workers=1, log_level="warning")
+    )
     updater.bind_server(server)
-    server.run()
+    try:
+        server.run(sockets=[sock])
+    finally:
+        try:
+            sock.close()
+        except OSError:
+            pass
     if updater.restart_requested():
         print("\n  Redemarrage sur la nouvelle version...\n", flush=True)
         return _restart()

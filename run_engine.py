@@ -1,4 +1,4 @@
-"""Starts the backtest engine on this PC (http://127.0.0.1:8765).
+"""Starts the backtest engine on this PC (prefers http://127.0.0.1:8765, else next free 8766-8785).
 
     python run_engine.py            # first run creates engine/.venv and installs dependencies
     python run_engine.py --port 9000
@@ -110,7 +110,9 @@ def ensure_venv(reinstall: bool) -> Path:
 
 def main() -> int:
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    ap.add_argument("--port", type=int, default=int(os.environ.get("ENGINE_PORT", 8765)))
+    # 0 = auto (first free port in 8765-8785). ENGINE_PORT still forces a fixed port when set.
+    default_port = int(os.environ["ENGINE_PORT"]) if os.environ.get("ENGINE_PORT") else 0
+    ap.add_argument("--port", type=int, default=default_port, help="0 = first free port in 8765-8785")
     ap.add_argument("--host", default="127.0.0.1")
     ap.add_argument("--reinstall", action="store_true")
     ap.add_argument("--data", help="data folder (default: %%LOCALAPPDATA%%\\MomentumBacktester\\engine)")
@@ -121,7 +123,7 @@ def main() -> int:
     prepare_data_home(home)
     env = {**os.environ, "PYTHONIOENCODING": "utf-8", "ENGINE_MODE": os.environ.get("ENGINE_MODE", "local"), "ENGINE_HOME": str(home)}
     print(f"Data folder: {home}")
-    print(f"\nBacktest engine running on http://{args.host}:{args.port}  (Ctrl+C to stop)\n")
+    print(f"\nBacktest engine starting on {args.host} (port auto si --port 0)  (Ctrl+C to stop)\n")
     try:
         return subprocess.call(
             [str(py), "-m", "backtest_engine", "serve", "--host", args.host, "--port", str(args.port)],
