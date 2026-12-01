@@ -890,6 +890,12 @@ export default function AllocationsView() {
             />
           </div>
         </div>
+        {detail && !heldShares && (
+          <p className={styles.refBookNote}>
+            Colonne Action et composition du rebalancement précédent indisponibles : ce résultat ne contient pas les actions détenues à cette date
+            {detail.analytics_errors?.holdings ? ` (${detail.analytics_errors.holdings})` : ''}. Relance le backtest pour les obtenir.
+          </p>
+        )}
         {refTable && refTable.rows.length > 0 && (
           <details className={styles.refBook}>
             <summary>Mon dernier rebalancement · composition au {book.date}</summary>
