@@ -111,8 +111,11 @@ def _when_ready(port: int, site: str | None, restarted: bool) -> None:
         if _health(port):
             updater.mark_started()
             print(f"\n  Moteur pret sur http://127.0.0.1:{port}")
-            if site and not restarted:
-                print(f"  Ouvre le site : {site}  (il detecte ce moteur tout seul)")
+            if site:
+                # Always reopen with ?engine=local: after an update restart the tab still
+                # thinks the engine is offline (and the port may have changed, e.g. 8765→8766).
+                why = "apres mise a jour" if restarted else "demarrage"
+                print(f"  Ouvre le site ({why}) : {site}  (detection forcee)", flush=True)
                 webbrowser.open(f"{site}/?engine=local")
             print("  Laisse cette fenetre ouverte pendant tes backtests ; la fermer arrete le moteur.\n", flush=True)
             return

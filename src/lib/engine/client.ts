@@ -39,6 +39,8 @@ export function engineOutdated(health: EngineHealth | null | undefined): boolean
 
 const LOCAL_PROBE_MS = 1500;
 const CLOUD_PROBE_MS = 6000;
+/** First hop (often 8765 occupied by WSL → fast 404); keep short so the 8766+ scan starts sooner. */
+const FIRST_HOP_MS = 600;
 const LOCAL_SEEN_KEY = 'engine-local-seen';
 /** Registered on the PC by the portable engine at each start (portable.register_launch_link). */
 export const LAUNCH_URL = 'momentum-engine://start';
@@ -119,16 +121,32 @@ function rememberPort(port: number): void {
 async function findLocalEngine(localUrl: string, firstMs: number): Promise<{ url: string; health: EngineHealth } | null> {
   const m = /^(http:\/\/(?:127\.0\.0\.1|localhost)):(\d+)$/i.exec(localUrl);
   const scan = m !== null && Number(m[2]) === PORT_FIRST; // a hand-edited address is used as typed
-  const first = scan ? (rememberedPort() ?? PORT_FIRST) : null;
-  const firstUrl = first !== null && m ? `${m[1]}:${first}` : localUrl;
-  const h = await probeEngine(firstUrl, firstMs);
-  if (h) {
-    if (first !== null) rememberPort(first);
-    return { url: firstUrl, health: h };
+  const remembered = scan ? rememberedPort() : null;
+  // Prefer last known good port (e.g. 8766 after WSL stole 8765), then 8765, then the rest.
+  const order: number[] = [];
+  if (scan && m) {
+    for (const p of [remembered, PORT_FIRST]) {
+      if (p != null && !order.includes(p)) order.push(p);
+    }
+    for (let i = 0; i < PORT_COUNT; i++) {
+      const p = PORT_FIRST + i;
+      if (!order.includes(p)) order.push(p);
+    }
   }
-  if (!scan || !m) return null;
-  const ports = Array.from({ length: PORT_COUNT }, (_, i) => PORT_FIRST + i).filter((p) => p !== first);
-  const found = await Promise.all(ports.map(async (p) => ({ p, h: await probeEngine(`${m[1]}:${p}`, SCAN_PROBE_MS) })));
+  if (!scan || !m || order.length === 0) {
+    const h = await probeEngine(localUrl, firstMs);
+    return h ? { url: localUrl, health: h } : null;
+  }
+  // Quick first hop (often a dead 8765), then full wait on the remembered/alternate port.
+  const first = order[0];
+  const firstUrl = `${m[1]}:${first}`;
+  const h0 = await probeEngine(firstUrl, first === remembered ? firstMs : Math.min(firstMs, FIRST_HOP_MS));
+  if (h0) {
+    rememberPort(first);
+    return { url: firstUrl, health: h0 };
+  }
+  const rest = order.slice(1);
+  const found = await Promise.all(rest.map(async (p) => ({ p, h: await probeEngine(`${m[1]}:${p}`, SCAN_PROBE_MS) })));
   const hit = found.find((f) => f.h !== null);
   if (!hit || !hit.h) return null;
   rememberPort(hit.p);
