@@ -92,6 +92,49 @@ export async function probeEngine(url: string, timeoutMs: number): Promise<Engin
   }
 }
 
+const LOCAL_PORT_KEY = 'engine-local-port';
+const PORT_FIRST = 8765;
+const PORT_COUNT = 21; // 8765 .. 8785: the range the engine picks from when another program holds 8765
+const SCAN_PROBE_MS = 700;
+
+function rememberedPort(): number | null {
+  try {
+    const p = Number(window.localStorage.getItem(LOCAL_PORT_KEY));
+    return Number.isInteger(p) && p >= PORT_FIRST && p < PORT_FIRST + PORT_COUNT ? p : null;
+  } catch {
+    return null;
+  }
+}
+
+function rememberPort(port: number): void {
+  try {
+    window.localStorage.setItem(LOCAL_PORT_KEY, String(port));
+  } catch {
+    /* private mode */
+  }
+}
+
+/** The engine of this PC. It takes another port when 8765 is busy (other projects), so with the default address the
+ * next ports are tried too; each answer is checked to really be our engine, so another program is never mistaken for it. */
+async function findLocalEngine(localUrl: string, firstMs: number): Promise<{ url: string; health: EngineHealth } | null> {
+  const m = /^(http:\/\/(?:127\.0\.0\.1|localhost)):(\d+)$/i.exec(localUrl);
+  const scan = m !== null && Number(m[2]) === PORT_FIRST; // a hand-edited address is used as typed
+  const first = scan ? (rememberedPort() ?? PORT_FIRST) : null;
+  const firstUrl = first !== null && m ? `${m[1]}:${first}` : localUrl;
+  const h = await probeEngine(firstUrl, firstMs);
+  if (h) {
+    if (first !== null) rememberPort(first);
+    return { url: firstUrl, health: h };
+  }
+  if (!scan || !m) return null;
+  const ports = Array.from({ length: PORT_COUNT }, (_, i) => PORT_FIRST + i).filter((p) => p !== first);
+  const found = await Promise.all(ports.map(async (p) => ({ p, h: await probeEngine(`${m[1]}:${p}`, SCAN_PROBE_MS) })));
+  const hit = found.find((f) => f.h !== null);
+  if (!hit || !hit.h) return null;
+  rememberPort(hit.p);
+  return { url: `${m[1]}:${hit.p}`, health: hit.h };
+}
+
 /** Picks the engine according to the preference: auto = this PC first, then cloud.
  * forceLocal: the user says an engine runs here (first time from the public site). */
 export async function resolveEngine(prefs: EnginePrefs, forceLocal = false): Promise<ResolvedEngine | null> {
@@ -99,10 +142,10 @@ export async function resolveEngine(prefs: EnginePrefs, forceLocal = false): Pro
   const cloudUrl = normalizeUrl(prefs.cloudUrl);
   if (prefs.mode !== 'cloud' && (forceLocal || prefs.mode === 'local' || localEngineKnown())) {
     // The first attempt may wait on Chrome's permission prompt.
-    const h = await probeEngine(localUrl, forceLocal && !localEngineKnown() ? 60_000 : LOCAL_PROBE_MS);
-    if (h) {
+    const hit = await findLocalEngine(localUrl, forceLocal && !localEngineKnown() ? 60_000 : LOCAL_PROBE_MS);
+    if (hit) {
       markLocalSeen();
-      return { kind: 'local', url: localUrl, health: h };
+      return { kind: 'local', url: hit.url, health: hit.health };
     }
     if (prefs.mode === 'local' || forceLocal) return null;
   }

@@ -12,6 +12,7 @@ import argparse
 import json
 import os
 import shutil
+import socket
 import sys
 import threading
 import time
@@ -116,6 +117,37 @@ def _health(port: int, timeout: float = 1.0) -> dict | None:
         return None
 
 
+# The engine does not insist on one port: other programs may hold 8765, so it takes the first free one after it.
+DEFAULT_PORT = 8765
+PORT_SPAN = 21  # 8765 .. 8785, the same range the site scans
+
+
+def _port_free(port: int) -> bool:
+    with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as s:
+        try:
+            s.bind(("127.0.0.1", port))
+        except OSError:
+            return False
+    return True
+
+
+def _pick_port(requested: int | None) -> tuple[int, bool]:
+    """(port to serve on, whether an engine of ours already answers there).
+
+    An explicit --port is kept as is. Otherwise: an engine of ours already running in the range wins, else the first
+    port that is not used by anything (another project, a leftover process...)."""
+    if requested is not None:
+        return requested, _health(requested) is not None
+    ports = range(DEFAULT_PORT, DEFAULT_PORT + PORT_SPAN)
+    for p in ports:
+        if _health(p):
+            return p, True
+    for p in ports:
+        if _port_free(p):
+            return p, False
+    return DEFAULT_PORT, False  # nothing free: uvicorn reports the usual error
+
+
 def _when_ready(port: int, site: str | None, restarted: bool) -> None:
     for _ in range(600):
         if _health(port):
@@ -131,7 +163,7 @@ def _when_ready(port: int, site: str | None, restarted: bool) -> None:
 
 def main(argv: list[str] | None = None) -> int:
     ap = argparse.ArgumentParser(prog="backtest_engine.portable")
-    ap.add_argument("--port", type=int, default=8765)
+    ap.add_argument("--port", type=int, default=None, help="fixed port (default: 8765, or the next free one)")
     ap.add_argument("--data", help="data folder (default: the data folder inside the package)")
     ap.add_argument("--no-browser", action="store_true")
     args = ap.parse_args(argv)
@@ -147,7 +179,9 @@ def main(argv: list[str] | None = None) -> int:
 
     version = updater.build_info().get("version", "dev")
     print(f"  Momentum Backtester - moteur {version}\n  Donnees : {home}", flush=True)
-    if _health(args.port):
+    port, running = _pick_port(args.port)
+    args.port = port
+    if running:
         print(f"  Un moteur tourne deja sur le port {args.port}.")
         if not args.no_browser:
             from server.settings import site_origins
@@ -159,6 +193,9 @@ def main(argv: list[str] | None = None) -> int:
     if updater.startup(lambda line: print(line, flush=True)):
         return _restart()
 
+    if args.port != DEFAULT_PORT:
+        print(f"  Le port {DEFAULT_PORT} est utilise par un autre programme : le moteur prend le port {args.port} "
+              "(le site le trouve tout seul).", flush=True)
     register_launch_link()
     _sync_static(home)
     from server.settings import site_origins
