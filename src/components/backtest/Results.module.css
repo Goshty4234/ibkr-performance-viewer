@@ -147,11 +147,14 @@
   text-align: left !important;
   font-family: var(--font);
   font-weight: 500;
+  width: 1%; /* shrink to the names: the spare width goes to the number columns, not to this one */
+  min-width: 13rem;
   max-width: 260px;
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
 }
+.tableStage .stickyCol, .tableFullscreen .stickyCol { width: 1%; min-width: 150px; }
 .rowExit td { color: var(--red); }
 .rowExit .stickyCol { background: #1c1216; }
 .exitAlloc { white-space: normal; }
