@@ -5,6 +5,8 @@
     <home>/ibkr/<user>/              statements imported in the IBKR viewer (raw CSV files) and, per account, a
                                      copy of what the site extracted from them (_donnees-compte-<id>.json)
     <home>/configs/<user>.json       backup copy of the saved configurations
+    <home>/db/<user>/<table>.json    the rows of the site's tables (accounts, statements, runs...), so the
+                                     site also works with no online database at all
 
 Plain files, no database: deleting a folder deletes exactly what it holds. The browser is the only
 writer; the engine just stores bytes, lists them, measures them and cleans them. Nothing here is
@@ -30,6 +32,9 @@ IBKR_FILE_RE = re.compile(r"^[^\\/:*?\"<>|\x00-\x1f]{1,180}$")
 MC_FILE_RE = re.compile(r"^(result\.json\.gz|meta\.json)$")
 MC_KEEP = 20  # saved Monte Carlo runs kept per user: the oldest ones are dropped
 CONFIG_FILE = "configs.json"
+TABLE_RE = re.compile(r"^[a-z][a-z0-9_]{0,39}$")
+KEY_RE = re.compile(r"^[a-z][a-z0-9_]{0,39}$")
+MAX_TABLE_BYTES = 512 * 1024 * 1024
 MAX_FILE_BYTES = 400 * 1024 * 1024
 
 # Cleaning policy of the local folder. The folder is the person's own disk, so nothing is removed by
@@ -48,6 +53,7 @@ FOLDER_LABELS: dict[str, str] = {
     "backtests": "Mes backtests (résultats complets)",
     "ibkr": "IBKR viewer (relevés CSV)",
     "configs": "Copie de sauvegarde des configurations",
+    "db": "Tes données du site (comptes, relevés, backtests enregistrés, réglages) : la base locale",
     "marketdata": "Prix et fiches des tickers (base permanente : se retélécharge si supprimée, mais c'est long)",
     ".streamlit": "Anciens prix des tickers (sera déplacé vers marketdata)",
     "cache": "Résultats de portfolios déjà calculés (temporaire, se refait seul)",
@@ -275,6 +281,104 @@ class Library:
     def get_configs(self, user: str) -> Path | None:
         p = self.home / "configs" / f"{_check(user, USER_RE, 'utilisateur')}.json"
         return p if p.is_file() else None
+
+    # ---- tables (the local database) ----------------------------------------------------------
+    # One JSON file per table and per user: a list of rows (plain objects). The site does the querying;
+    # the engine only stores, replaces, upserts by a key column and deletes. Small enough (a few MB)
+    # to be read whole, and a plain file stays readable and portable without any database server.
+    def db_dir(self, user: str) -> Path:
+        return self.home / "db" / _check(user, USER_RE, "utilisateur")
+
+    def db_file(self, user: str, table: str) -> Path:
+        return self.db_dir(user) / f"{_check(table, TABLE_RE, 'table')}.json"
+
+    def db_tables(self, user: str) -> dict[str, int]:
+        """Row count of every table held for this user."""
+        out: dict[str, int] = {}
+        try:
+            names = sorted(p.stem for p in self.db_dir(user).glob("*.json") if TABLE_RE.match(p.stem))
+        except OSError:
+            names = []
+        for name in names:
+            out[name] = len(self.db_rows(user, name))
+        return out
+
+    def db_users(self) -> list[str]:
+        """Users who have a local database here (the owner of this PC, normally just one)."""
+        base = self.home / "db"
+        try:
+            return sorted(p.name for p in base.iterdir() if p.is_dir() and USER_RE.match(p.name))
+        except OSError:
+            return []
+
+    def db_rows(self, user: str, table: str) -> list[dict[str, Any]]:
+        p = self.db_file(user, table)
+        try:
+            data = json.loads(p.read_text(encoding="utf-8"))
+        except FileNotFoundError:
+            return []
+        except (OSError, ValueError) as exc:
+            # A damaged table must never be overwritten silently: the caller sees the error.
+            raise LibraryError(f"table {table} illisible : {exc}") from exc
+        if not isinstance(data, list):
+            raise LibraryError(f"table {table} illisible : liste attendue")
+        return [r for r in data if isinstance(r, dict)]
+
+    def _db_write(self, user: str, table: str, rows: list[dict[str, Any]]) -> int:
+        data = json.dumps(rows, ensure_ascii=False, separators=(",", ":")).encode("utf-8")
+        if len(data) > MAX_TABLE_BYTES:
+            raise LibraryError("table trop grosse")
+        _atomic_write(self.db_file(user, table), data)
+        return len(rows)
+
+    @staticmethod
+    def _rows_arg(rows: Any) -> list[dict[str, Any]]:
+        if not isinstance(rows, list) or not all(isinstance(r, dict) for r in rows):
+            raise LibraryError("lignes invalides : liste d'objets attendue")
+        return rows
+
+    def db_replace(self, user: str, table: str, rows: Any) -> int:
+        """The whole table at once (a snapshot copied from the online database)."""
+        rows = self._rows_arg(rows)
+        with self._lock:
+            return self._db_write(user, table, rows)
+
+    def db_upsert(self, user: str, table: str, rows: Any, key: str = "id") -> list[dict[str, Any]]:
+        """Inserts or merges rows by their key column; returns the stored rows, in the order given."""
+        rows = self._rows_arg(rows)
+        _check(key, KEY_RE, "clé")
+        for r in rows:
+            if r.get(key) in (None, ""):
+                raise LibraryError(f"ligne sans {key}")
+        with self._lock:
+            current = self.db_rows(user, table)
+            index = {str(r.get(key)): i for i, r in enumerate(current) if r.get(key) not in (None, "")}
+            stored: list[dict[str, Any]] = []
+            for r in rows:
+                k = str(r[key])
+                if k in index:
+                    merged = {**current[index[k]], **r}
+                    current[index[k]] = merged
+                else:
+                    merged = dict(r)
+                    index[k] = len(current)
+                    current.append(merged)
+                stored.append(merged)
+            self._db_write(user, table, current)
+            return stored
+
+    def db_delete(self, user: str, table: str, keys: Any, key: str = "id") -> int:
+        """Removes the rows whose key column is in keys; returns how many went."""
+        if not isinstance(keys, list):
+            raise LibraryError("clés invalides : liste attendue")
+        _check(key, KEY_RE, "clé")
+        wanted = {str(k) for k in keys}
+        with self._lock:
+            current = self.db_rows(user, table)
+            kept = [r for r in current if str(r.get(key)) not in wanted]
+            if len(kept) != len(current):
+                self._db_write(user, table, kept)
+            return len(current) - len(kept)
 
     # ---- settings -----------------------------------------------------------------------------
     @property

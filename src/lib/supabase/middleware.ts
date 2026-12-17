@@ -2,6 +2,7 @@ import { createServerClient, type CookieOptions } from '@supabase/ssr';
 import { NextResponse, type NextRequest } from 'next/server';
 import { getUserResilient } from '@/lib/supabase/auth-resilient';
 import { GUEST_COOKIE } from '@/lib/guest';
+import { isLocalMode, localHostAllowed } from '@/lib/local-db/mode';
 
 /** Guests (no account) only get the backtester and the public helpers it calls. */
 function guestAllowed(path: string): boolean {
@@ -31,6 +32,14 @@ function hasAuthCookie(request: NextRequest): boolean {
 
 export async function updateSession(request: NextRequest) {
   const path = request.nextUrl.pathname;
+
+  // Local mode: one person, on this PC, no sign-in (the login page itself sends home).
+  if (isLocalMode()) {
+    if (!localHostAllowed(request.headers.get('host'))) {
+      return new NextResponse('Mode local : site réservé à cet ordinateur (IBKR_LOCAL_ALLOW_LAN=1 pour le réseau local).', { status: 403 });
+    }
+    return NextResponse.next({ request });
+  }
 
   const isPublic =
     path.startsWith('/login') ||

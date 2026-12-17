@@ -123,6 +123,8 @@ export const useEngineStore = create<EngineState>((set, get) => {
         window.history.replaceState(window.history.state, '', url.toString());
       }
       void get().detect({ forceLocal: fromEngine });
+      // Online, a full copy of the account's tables goes to the local folder (see lib/local-db).
+      void import('@/lib/local-db/mirror-tables').then((m) => m.startTableMirror());
       loadRemotePrefs()
         .then((remote) => {
           if (!remote) return;

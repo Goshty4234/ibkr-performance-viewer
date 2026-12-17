@@ -8,6 +8,11 @@ on a cloud host the files would belong to nobody in particular, so they answer 4
     PUT/GET/DELETE  /library/ibkr/{user}/{name}             IBKR viewer statements (raw files)
     GET             /library/ibkr/{user}
     PUT/GET         /library/configs/{user}                 backup copy of the saved configurations
+    GET             /library/db                             users who have a local database here
+    GET             /library/db/{user}                      row count of each table
+    GET/PUT         /library/db/{user}/{table}              rows of a table (PUT replaces them all)
+    POST            /library/db/{user}/{table}/upsert       {"rows": [...], "key": "id"} -> stored rows
+    POST            /library/db/{user}/{table}/delete       {"keys": [...], "key": "id"} -> count
     GET             /storage                                size of the data folder, per sub-folder
     POST            /storage/purge                          delete runs / IBKR files / caches
     GET/PUT         /storage/settings                       automatic cleaning
@@ -15,6 +20,7 @@ on a cloud host the files would belong to nobody in particular, so they answer 4
 
 from __future__ import annotations
 
+import json
 from typing import Any
 
 from fastapi import APIRouter, Depends, HTTPException, Request
@@ -185,6 +191,71 @@ async def put_configs(uid: str, request: Request, user: str = Depends(current_us
 def get_configs(uid: str, request: Request, user: str = Depends(current_user)) -> Response:
     try:
         return _file(_lib(request).get_configs(uid))
+    except LibraryError as exc:
+        raise _bad(exc) from exc
+
+
+class DbUpsertBody(BaseModel):
+    rows: list[dict[str, Any]]
+    key: str = "id"
+
+
+class DbDeleteBody(BaseModel):
+    keys: list[Any]
+    key: str = "id"
+
+
+@router.get("/library/db")
+def db_users(request: Request, user: str = Depends(current_user)) -> dict:
+    return {"users": _lib(request).db_users()}
+
+
+@router.get("/library/db/{uid}")
+def db_tables(uid: str, request: Request, user: str = Depends(current_user)) -> dict:
+    try:
+        return {"tables": _lib(request).db_tables(uid)}
+    except LibraryError as exc:
+        raise _bad(exc) from exc
+
+
+@router.get("/library/db/{uid}/{table}")
+def db_rows(uid: str, table: str, request: Request, user: str = Depends(current_user)) -> dict:
+    try:
+        return {"rows": _lib(request).db_rows(uid, table)}
+    except LibraryError as exc:
+        raise _bad(exc) from exc
+
+
+@router.put("/library/db/{uid}/{table}")
+async def db_replace(uid: str, table: str, request: Request, user: str = Depends(current_user)) -> dict:
+    _writer(user)
+    lib = _lib(request)
+    data = await _body(request)
+    try:
+        payload = json.loads(data.decode("utf-8") or "null")
+    except ValueError as exc:
+        raise HTTPException(400, f"JSON invalide : {exc}") from exc
+    rows = payload.get("rows") if isinstance(payload, dict) else payload
+    try:
+        return {"rows": lib.db_replace(uid, table, rows)}
+    except LibraryError as exc:
+        raise _bad(exc) from exc
+
+
+@router.post("/library/db/{uid}/{table}/upsert")
+def db_upsert(uid: str, table: str, body: DbUpsertBody, request: Request, user: str = Depends(current_user)) -> dict:
+    _writer(user)
+    try:
+        return {"rows": _lib(request).db_upsert(uid, table, body.rows, body.key)}
+    except LibraryError as exc:
+        raise _bad(exc) from exc
+
+
+@router.post("/library/db/{uid}/{table}/delete")
+def db_delete(uid: str, table: str, body: DbDeleteBody, request: Request, user: str = Depends(current_user)) -> dict:
+    _writer(user)
+    try:
+        return {"deleted": _lib(request).db_delete(uid, table, body.keys, body.key)}
     except LibraryError as exc:
         raise _bad(exc) from exc
 

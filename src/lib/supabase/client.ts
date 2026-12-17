@@ -1,4 +1,8 @@
 import { createBrowserClient } from '@supabase/ssr';
+import type { SupabaseClient } from '@supabase/supabase-js';
+import { isLocalMode } from '@/lib/local-db/mode';
+import { createLocalClient } from '@/lib/local-db/client';
+import { browserOwner, browserTransport } from '@/lib/local-db/browser-transport';
 
 // Placeholder used only during Vercel build when env vars aren't set yet
 const PLACEHOLDER_URL = 'https://placeholder.supabase.co';
@@ -13,7 +17,11 @@ function getSupabaseKey(): string {
   );
 }
 
-export function createClient() {
+let local: SupabaseClient | null = null;
+
+export function createClient(): SupabaseClient {
+  // No online database configured: the same calls go to the local folder (see lib/local-db).
+  if (isLocalMode()) return (local ??= createLocalClient(browserTransport(), browserOwner));
   const url = process.env.NEXT_PUBLIC_SUPABASE_URL || PLACEHOLDER_URL;
   const key = getSupabaseKey();
   return createBrowserClient(url, key);

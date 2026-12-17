@@ -10,6 +10,7 @@ import { onlineExpiryApplies, RETENTION_DAYS } from '@/lib/backtest/history';
 import { purgeMyOnlineResults } from '@/lib/storage/purge';
 import EngineUpdateButton from '../backtest/EngineUpdateButton';
 import Meter from './Meter';
+import LocalDbCard from './LocalDbCard';
 import styles from './Storage.module.css';
 
 const FREE_CHOICES = [
@@ -112,6 +113,7 @@ export default function StoragePanel() {
       {msg && <p className={`${styles.note} ${msg.kind === 'ok' ? styles.noteOk : msg.kind === 'err' ? styles.noteErr : ''}`}>{msg.text}</p>}
 
       <div className={styles.grid}>
+        <LocalDbCard />
         <section className={`card ${styles.section}`}>
           <h2 className={styles.sectionTitle}>Sur ce PC · dossier du moteur</h2>
           {!hasLibrary && (
